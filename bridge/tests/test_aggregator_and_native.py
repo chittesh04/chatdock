@@ -268,3 +268,30 @@ def test_websocket_fallback_auth_and_rpc(tmp_path: Path):
             assert '<tool_output tool="fs.read_file" untrusted="true">' in resp2["result"]["output"]
 
 
+def test_workspace_snapshot_honors_ignore_limit_and_redaction(tmp_path: Path):
+    ws = tmp_path / "pdf_folder"
+    ws.mkdir()
+    (ws / ".env").write_text("SECRET=1", encoding="utf-8")
+    (ws / "invoice_alice@example.com.pdf").write_bytes(b"%PDF-1.4")
+    (ws / "lecture1.pdf").write_bytes(b"%PDF-1.4")
+    (ws / "notes.txt").write_text("hello", encoding="utf-8")
+
+    bridge = NovaMCPBridge(
+        workspace=ws,
+        servers_config=tmp_path / "none.json",
+        audit_log=tmp_path / "snap_audit.jsonl",
+        transport_mode="native",
+        seed_demo=False,
+    )
+
+    resp = asyncio.run(bridge.handle_rpc({"id": "s1", "method": "workspace/snapshot", "params": {"limit": 2}}))
+    res = resp["result"]
+    assert res["workspace_name"] == "pdf_folder"
+    assert res["total_files"] == 3
+    assert res["truncated"] is True
+    assert len(res["files"]) == 2
+    assert ".env" not in res["files"]
+    assert all("alice@example.com" not in f for f in res["files"])
+
+
+

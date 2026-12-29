@@ -285,6 +285,12 @@ class RedactionVault:
             if source in entry.sources
         ]
 
+    def record_rename(self, old_source: str, new_source: str) -> None:
+        """Associate existing source vault entries with a moved/renamed destination path."""
+        for entry in self._placeholder_to_entry.values():
+            if old_source in entry.sources:
+                entry.sources.add(new_source)
+
     def redact(self, text: str, source: str | None = None, *, record: bool = True) -> tuple[str, int]:
         """Mask secrets in text. When record=False, masks without polluting session counter/vault."""
         if not text:

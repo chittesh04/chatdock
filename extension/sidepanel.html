@@ -82,7 +82,11 @@
     <section class="card">
       <div class="row space-between">
         <div class="section-title">Chat Bridge</div>
-        <span id="tabBadge" class="pill pill-muted">No chat tab</span>
+        <div class="row gap-xs">
+          <span id="sessionBadge" class="pill pill-info hidden"></span>
+          <button id="endSessionBtn" class="btn btn-muted btn-xs hidden" title="End active MCP session">End</button>
+          <span id="tabBadge" class="pill pill-muted">No chat tab</span>
+        </div>
       </div>
       <textarea id="promptInput" rows="2" placeholder="Describe task... (or type /mcp <task> directly in ChatGPT/Gemini)"></textarea>
       <div class="row gap-xs mt-xs">
@@ -94,6 +98,14 @@
       <label class="checkbox-row mt-xs">
         <input id="slashToggle" type="checkbox" checked />
         <span>Enable <code>/mcp &lt;task&gt;</code> shortcut inside chat box</span>
+      </label>
+      <label class="checkbox-row mt-xs">
+        <input id="snapshotToggle" type="checkbox" checked />
+        <span>Include workspace file snapshot on start</span>
+      </label>
+      <label class="checkbox-row mt-xs">
+        <input id="autoContinueToggle" type="checkbox" checked />
+        <span>Auto-continue active MCP session on follow-ups</span>
       </label>
       <div id="loopStatus" class="status-line">Ready.</div>
       <div id="nudgeContainer"></div>

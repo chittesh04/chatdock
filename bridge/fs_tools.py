@@ -5,6 +5,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,36 @@ FS_TOOLS: list[dict[str, Any]] = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
+    {
+        "name": "fs.move_file",
+        "server": "fs",
+        "category": "Coding",
+        "description": "Move or rename a file or folder inside the workspace (supports binary files and creates parent folders).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Existing relative path to move"},
+                "destination": {"type": "string", "description": "Target relative path inside workspace"},
+                "overwrite": {"type": "boolean", "description": "Allow replacing an existing destination file (default false)"},
+            },
+            "required": ["source", "destination"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
+    {
+        "name": "fs.delete_file",
+        "server": "fs",
+        "category": "Coding",
+        "description": "Delete a single file inside the workspace (cannot delete directories).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Relative file path to delete"},
+            },
+            "required": ["path"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
     },
@@ -442,6 +473,40 @@ def _build_structured_diff(
     }
 
 
+def _validate_move_args(
+    workspace: Path,
+    args: dict[str, Any],
+    policy: IgnorePolicy,
+) -> tuple[Path, Path, str, str, bool]:
+    src_rel = args.get("source")
+    dst_rel = args.get("destination")
+    overwrite = bool(args.get("overwrite", False))
+
+    src = resolve_safe_path(workspace, src_rel, policy, for_write=True)
+    dst = resolve_safe_path(workspace, dst_rel, policy, for_write=True)
+    src_posix = src.relative_to(workspace).as_posix()
+    dst_posix = dst.relative_to(workspace).as_posix()
+
+    if not src.exists():
+        raise FileNotFoundError(f"Source not found: {src_rel}")
+    if src == dst:
+        raise ValueError("Source and destination refer to the same path.")
+
+    if src.is_dir():
+        if dst.is_relative_to(src):
+            raise ValueError("Cannot move a directory into itself.")
+        if dst.exists():
+            raise FileExistsError(f"Destination already exists: {dst_rel}")
+    else:
+        if dst.exists():
+            if dst.is_dir():
+                raise IsADirectoryError(f"Destination '{dst_rel}' is a directory; provide the full destination file path.")
+            if not overwrite:
+                raise FileExistsError(f"Destination already exists: {dst_rel}. Set overwrite=true to replace.")
+
+    return src, dst, src_posix, dst_posix, overwrite
+
+
 def preview_fs_operation(
     workspace: Path,
     vault: RedactionVault,
@@ -451,6 +516,40 @@ def preview_fs_operation(
     """Generate a redacted visual diff preview and security alert list for a file mutation."""
     ws = workspace.resolve()
     policy = IgnorePolicy(ws)
+
+    if tool_name == "fs.move_file":
+        src, dst, src_posix, dst_posix, overwrite = _validate_move_args(ws, args, policy)
+        size_bytes = src.stat().st_size if src.is_file() else 0
+        alerts: list[str] = []
+        if dst.exists() and overwrite:
+            alerts.append(f"Overwrite warning: existing file '{dst_posix}' will be replaced.")
+        return {
+            "kind": "file_op",
+            "tool": tool_name,
+            "action": "move",
+            "source": src_posix,
+            "destination": dst_posix,
+            "is_dir": src.is_dir(),
+            "size_bytes": size_bytes,
+            "alerts": alerts,
+        }
+
+    if tool_name == "fs.delete_file":
+        rel_path = args.get("path")
+        target = resolve_safe_path(ws, rel_path, policy, for_write=True)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {rel_path}")
+        if not target.is_file():
+            raise ValueError(f"Refusing to delete non-file path: {rel_path}")
+        rel_posix = target.relative_to(ws).as_posix()
+        return {
+            "kind": "file_op",
+            "tool": tool_name,
+            "action": "delete",
+            "path": rel_posix,
+            "size_bytes": target.stat().st_size,
+            "alerts": [],
+        }
 
     if tool_name == "fs.patch_file":
         _, rel_posix, before_norm, after_norm, _, rehydrated_count, alerts = _compute_patch_result(
@@ -695,6 +794,35 @@ def execute_fs_tool(
             already_redacted=True,
             rehydrated_count=rehydrated_count,
             alerts=alerts,
+            source=rel_posix,
+        )
+
+    if name == "fs.move_file":
+        src, dst, src_posix, dst_posix, overwrite = _validate_move_args(ws, args, policy)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists() and overwrite and dst.is_file():
+            dst.unlink()
+        shutil.move(str(src), str(dst))
+        vault.record_rename(src_posix, dst_posix)
+        return FsExecutionResult(
+            output=f"Moved '{src_posix}' -> '{dst_posix}'.",
+            already_redacted=True,
+            source=dst_posix,
+        )
+
+    if name == "fs.delete_file":
+        rel_path = args.get("path")
+        target = resolve_safe_path(ws, rel_path, policy, for_write=True)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {rel_path}")
+        if not target.is_file():
+            raise ValueError(f"Refusing to delete non-file path: {rel_path}")
+        rel_posix = target.relative_to(ws).as_posix()
+        size_bytes = target.stat().st_size
+        target.unlink()
+        return FsExecutionResult(
+            output=f"Deleted '{rel_posix}' ({size_bytes} bytes).",
+            already_redacted=True,
             source=rel_posix,
         )
 

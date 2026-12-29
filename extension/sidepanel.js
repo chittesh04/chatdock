@@ -51,12 +51,22 @@
     hdr.appendChild(title);
 
     const preview = approval.preview || {};
+    const statsWrap = document.createElement("div");
+    statsWrap.className = "row gap-xs";
+    if (approval.batchInfo) {
+      statsWrap.appendChild(makePill(`Batch ${approval.batchInfo.index}/${approval.batchInfo.total}`, "pill-warn"));
+    }
     if (preview.kind === "diff") {
-      const statsWrap = document.createElement("div");
-      statsWrap.className = "row gap-xs";
       statsWrap.appendChild(makePill(preview.action === "create" ? "NEW FILE" : preview.path, "pill-info"));
       statsWrap.appendChild(makePill(`+${preview.additions || 0}`, "pill-ok"));
       statsWrap.appendChild(makePill(`-${preview.deletions || 0}`, "pill-danger"));
+    } else if (preview.kind === "file_op") {
+      statsWrap.appendChild(makePill((preview.action || "op").toUpperCase(), preview.action === "delete" ? "pill-danger" : "pill-info"));
+      if (typeof preview.size_bytes === "number" && !preview.is_dir) {
+        statsWrap.appendChild(makePill(`${preview.size_bytes} B`, "pill-muted"));
+      }
+    }
+    if (statsWrap.childNodes.length) {
       hdr.appendChild(statsWrap);
     }
     container.appendChild(hdr);
@@ -132,6 +142,46 @@
         }
       }
       container.appendChild(diffBox);
+    } else if (preview.kind === "file_op") {
+      const table = document.createElement("div");
+      table.className = "args-table";
+      if (preview.action === "move") {
+        const fromRow = document.createElement("div");
+        fromRow.className = "args-row";
+        const fromK = document.createElement("div");
+        fromK.className = "args-key";
+        fromK.textContent = "FROM";
+        const fromV = document.createElement("div");
+        fromV.className = "args-val";
+        fromV.textContent = preview.source || "";
+        fromRow.append(fromK, fromV);
+
+        const toRow = document.createElement("div");
+        toRow.className = "args-row";
+        const toK = document.createElement("div");
+        toK.className = "args-key";
+        toK.textContent = "TO";
+        const toV = document.createElement("div");
+        toV.className = "args-val";
+        toV.style.color = "#86efac";
+        toV.textContent = preview.destination || "";
+        toRow.append(toK, toV);
+
+        table.append(fromRow, toRow);
+      } else {
+        const delRow = document.createElement("div");
+        delRow.className = "args-row";
+        const delK = document.createElement("div");
+        delK.className = "args-key";
+        delK.style.color = "#fca5a5";
+        delK.textContent = "DELETE FILE";
+        const delV = document.createElement("div");
+        delV.className = "args-val";
+        delV.textContent = preview.path || "";
+        delRow.append(delK, delV);
+        table.appendChild(delRow);
+      }
+      container.appendChild(table);
     } else {
       const argsObj = approval.kind === "checkpoint" ? { pending_calls: approval.calls } : (approval.args || {});
       const table = document.createElement("div");
@@ -160,6 +210,24 @@
       container.appendChild(table);
     }
 
+    if (approval.batchInfo && approval.batchInfo.remaining > 1) {
+      const batchBox = document.createElement("div");
+      batchBox.className = "item-box";
+      batchBox.style.marginBottom = "8px";
+      const batchHdr = document.createElement("div");
+      batchHdr.className = "args-key";
+      batchHdr.textContent = `QUEUED IN THIS BATCH (${approval.batchInfo.remaining} REMAINING)`;
+      const batchList = document.createElement("div");
+      batchList.className = "args-val";
+      const lines = [...(approval.batchInfo.remainingPreview || [])];
+      if (approval.batchInfo.remaining > lines.length) {
+        lines.push(`... +${approval.batchInfo.remaining - lines.length} more`);
+      }
+      batchList.textContent = lines.join("\n");
+      batchBox.append(batchHdr, batchList);
+      container.appendChild(batchBox);
+    }
+
     const btnRow = document.createElement("div");
     btnRow.className = "row gap-xs";
 
@@ -168,6 +236,18 @@
     approveBtn.textContent = approval.kind === "checkpoint" ? "Continue +4 Turns" : "Approve Once";
     approveBtn.onclick = () => sendMsg({ type: "RESOLVE_APPROVAL", approvalId: approval.approvalId, decision: "approve_once" });
     btnRow.appendChild(approveBtn);
+
+    if (approval.kind === "tool" && approval.batchInfo && approval.batchInfo.remaining > 1) {
+      const approveAllBtn = document.createElement("button");
+      approveAllBtn.className = "btn btn-warn";
+      approveAllBtn.textContent = `Approve All (${approval.batchInfo.remaining})`;
+      approveAllBtn.disabled = Boolean(approval.forceAsk);
+      if (approval.forceAsk) {
+        approveAllBtn.title = "Disabled because this action triggered a security alert.";
+      }
+      approveAllBtn.onclick = () => sendMsg({ type: "RESOLVE_APPROVAL", approvalId: approval.approvalId, decision: "approve_batch" });
+      btnRow.appendChild(approveAllBtn);
+    }
 
     if (approval.kind === "tool") {
       const allowChatBtn = document.createElement("button");
@@ -529,34 +609,53 @@
       recentsEl.appendChild(chip);
     }
 
-    // Chat tabs & nudge
+    // Chat tabs, active session badge & nudge
     $("slashToggle").checked = settings.slashCommandEnabled !== false;
+    $("snapshotToggle").checked = settings.includeWorkspaceSnapshot !== false;
+    $("autoContinueToggle").checked = settings.autoContinueSession !== false;
+
     if (tabs && tabs.length) {
       const activeTab = tabs[tabs.length - 1];
       $("tabBadge").textContent = activeTab.host || "Connected tab";
       $("tabBadge").className = "pill pill-ok";
       $("loopStatus").textContent = activeTab.statusText || "Ready.";
 
+      if (activeTab.activeNonce) {
+        $("sessionBadge").textContent = `Session: ${activeTab.activeNonce}`;
+        $("sessionBadge").classList.remove("hidden");
+        $("endSessionBtn").classList.remove("hidden");
+      } else {
+        $("sessionBadge").classList.add("hidden");
+        $("endSessionBtn").classList.add("hidden");
+      }
+
       const nudgeArea = $("nudgeContainer");
       clearEl(nudgeArea);
       if (activeTab.nudge) {
+        const mode = activeTab.nudge.mode || (activeTab.nudge.isRefusal ? "refusal" : "continue");
         const btn = document.createElement("button");
-        btn.className = `btn ${activeTab.nudge.isRefusal ? "btn-warn" : "btn-muted"} mt-xs`;
+        btn.className = `btn ${mode === "refusal" || mode === "inspect" ? "btn-warn" : "btn-muted"} mt-xs`;
         btn.style.width = "100%";
-        btn.textContent = activeTab.nudge.isRefusal
-          ? "⚠️ Model refused tools? Clarify Bridge & Retry"
-          : "Paused mid-task? Continue Next Tool Step";
+        if (mode === "refusal") {
+          btn.textContent = "⚠️ Model refused tools? Clarify Bridge & Retry";
+        } else if (mode === "inspect") {
+          btn.textContent = "🔍 Model replied without calling tools? Force Workspace Inspection";
+        } else {
+          btn.textContent = "Paused mid-task? Continue Next Tool Step";
+        }
         btn.onclick = () =>
           sendMsg({
             type: "FORWARD_TO_TAB",
             tabId: activeTab.tabId,
-            payload: { type: "SEND_NUDGE", isRefusal: Boolean(activeTab.nudge.isRefusal) },
+            payload: { type: "SEND_NUDGE", mode },
           });
         nudgeArea.appendChild(btn);
       }
     } else {
       $("tabBadge").textContent = "Open ChatGPT/Gemini";
       $("tabBadge").className = "pill pill-muted";
+      $("sessionBadge").classList.add("hidden");
+      $("endSessionBtn").classList.add("hidden");
       clearEl($("nudgeContainer"));
     }
 
@@ -648,9 +747,14 @@
 
   $("checkBtn").onclick = () => sendMsg({ type: "FORWARD_TO_TAB", payload: { type: "CHECK_LATEST" } });
   $("stopBtn").onclick = () => sendMsg({ type: "FORWARD_TO_TAB", payload: { type: "STOP_LOOP" } });
+  $("endSessionBtn").onclick = () => sendMsg({ type: "FORWARD_TO_TAB", payload: { type: "END_SESSION" } });
 
   $("slashToggle").onchange = () =>
     sendMsg({ type: "UPDATE_SETTINGS", patch: { slashCommandEnabled: $("slashToggle").checked } });
+  $("snapshotToggle").onchange = () =>
+    sendMsg({ type: "UPDATE_SETTINGS", patch: { includeWorkspaceSnapshot: $("snapshotToggle").checked } });
+  $("autoContinueToggle").onchange = () =>
+    sendMsg({ type: "UPDATE_SETTINGS", patch: { autoContinueSession: $("autoContinueToggle").checked } });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.onclick = () => {

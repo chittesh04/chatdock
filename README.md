@@ -30,7 +30,7 @@ python bridge/server.py --workspace /path/to/project
 In the Side Panel, open **Setup -> WebSocket Fallback**, enter the URL (`ws://127.0.0.1:8765/ws`) and the printed `AUTH_TOKEN`.
 
 ## Features
-- **Surgical File Editing & Secret Re-hydration**: `fs.patch_file`, `fs.replace_range`, `fs.read_lines`, and `fs.grep` inspect and edit files cleanly without clobbering redacted secrets. An in-memory vault restores masked secrets locally on save and alerts you if the AI tries to copy a secret placeholder into a new or different file.
+- **Surgical File Editing & Secret Re-hydration**: `fs.patch_file`, `fs.replace_range`, `fs.read_lines`, `fs.grep`, `fs.move_file`, and `fs.delete_file` inspect, organize, and edit files cleanly without clobbering redacted secrets. An in-memory vault restores masked secrets locally on save and alerts you if the AI tries to copy a secret placeholder into a new or different file.
 - **Multi-Server MCP Aggregator (`bridge/servers.json`)**: Launch and multiplex external `stdio` and `streamable_http` MCP servers (SQLite, Git, Playwright, PostgreSQL, Obsidian, etc.) under namespaced tools (`sqlite.query`, `git.diff`, `fs.read_file`).
 - **Chrome Side Panel + Visual Diff Gate**: Dashboard, tool presets (`All`, `Coding`, `Database`, `Browser`, `Custom`), workspace switcher, granular permission policies (`Ask Writes`, `Read-Only`, `Allow Chat`, plus per-tool overrides), and color-coded `+`/`-` line diffs live in Chrome's Side Panel without blocking the chat UI.
 - **`/mcp` Slash Command**: Type `/mcp <task>` directly in the ChatGPT or Gemini chat box to wrap and execute with your active MCP tools.

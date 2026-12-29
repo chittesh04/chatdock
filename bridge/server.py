@@ -22,7 +22,7 @@ if str(_BRIDGE_DIR) not in sys.path:
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import uvicorn
 
-from fs_tools import FS_TOOLS, execute_fs_tool, preview_fs_operation
+from fs_tools import FS_TOOLS, _iter_workspace_files, execute_fs_tool, preview_fs_operation
 from mcp_aggregator import MCPAggregator
 from security import AuditLogger, IgnorePolicy, RedactionVault, wrap_untrusted_output
 
@@ -208,6 +208,29 @@ class NovaMCPBridge:
                     },
                 }
 
+            if method == "workspace/snapshot":
+                limit = params.get("limit", 60)
+                if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+                    limit = 60
+                limit = min(limit, 200)
+                policy = IgnorePolicy(self.workspace)
+                all_files = _iter_workspace_files(self.workspace, self.workspace, policy)
+                shown: list[str] = []
+                for p in all_files[:limit]:
+                    rel = p.relative_to(self.workspace).as_posix()
+                    masked_rel, _ = self.vault.redact(rel, source=rel)
+                    shown.append(masked_rel)
+                return {
+                    "id": req_id,
+                    "result": {
+                        "workspace": str(self.workspace),
+                        "workspace_name": self.workspace.name,
+                        "total_files": len(all_files),
+                        "files": shown,
+                        "truncated": len(all_files) > limit,
+                    },
+                }
+
             if method == "workspace/set":
                 raw_path = params.get("path")
                 if not isinstance(raw_path, str) or not raw_path.strip():
@@ -238,7 +261,7 @@ class NovaMCPBridge:
                 if not isinstance(arguments, dict):
                     raise ValueError("arguments must be an object.")
 
-                if name in {"fs.write_file", "fs.patch_file", "fs.replace_range"}:
+                if name in {"fs.write_file", "fs.patch_file", "fs.replace_range", "fs.move_file", "fs.delete_file"}:
                     preview = preview_fs_operation(self.workspace, self.vault, name, arguments)
                 else:
                     serialized = json.dumps(arguments, ensure_ascii=False)

@@ -171,3 +171,66 @@ def test_replace_range_and_write_file_new_file_alert(tmp_path: Path):
     )
     assert any("removed by full overwrite" in a for a in overwrite_preview["alerts"])
 
+
+def test_move_file_and_delete_file_with_binary_and_policies(tmp_path: Path):
+    ws = _setup_workspace(tmp_path)
+    binary_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    (ws / "photo.png").write_bytes(binary_bytes)
+    vault = RedactionVault()
+
+    # Move binary file into a new nested folder
+    mv_preview = preview_fs_operation(
+        ws,
+        vault,
+        "fs.move_file",
+        {"source": "photo.png", "destination": "Images/photo.png"},
+    )
+    assert mv_preview["kind"] == "file_op"
+    assert mv_preview["action"] == "move"
+    assert mv_preview["source"] == "photo.png"
+    assert mv_preview["destination"] == "Images/photo.png"
+    assert mv_preview["alerts"] == []
+
+    mv_res = execute_fs_tool(
+        ws,
+        vault,
+        "fs.move_file",
+        {"source": "photo.png", "destination": "Images/photo.png"},
+    )
+    assert "Moved 'photo.png' -> 'Images/photo.png'" in mv_res.output
+    assert not (ws / "photo.png").exists()
+    assert (ws / "Images" / "photo.png").read_bytes() == binary_bytes
+
+    # Moving a file with secrets updates vault source tracking cleanly
+    read_res = execute_fs_tool(ws, vault, "fs.read_file", {"path": "app.py"})
+    vault.redact(read_res.output, source="app.py")
+    execute_fs_tool(ws, vault, "fs.move_file", {"source": "app.py", "destination": "src/app.py"})
+    patch_preview = preview_fs_operation(
+        ws,
+        vault,
+        "fs.patch_file",
+        {
+            "path": "src/app.py",
+            "old_text": 'STRIPE_KEY = "<REDACTED_API_KEY_1>"',
+            "new_text": 'STRIPE_KEY = "<REDACTED_API_KEY_1>"',
+        },
+    )
+    assert patch_preview["alerts"] == []
+
+    # Cannot move/delete ignored or protected files
+    with pytest.raises(PermissionError):
+        execute_fs_tool(ws, vault, "fs.move_file", {"source": ".env", "destination": "env.txt"})
+    with pytest.raises(PermissionError):
+        execute_fs_tool(ws, vault, "fs.delete_file", {"path": ".mcpignore"})
+
+    # Delete a single file cleanly, refuse deleting directory
+    del_preview = preview_fs_operation(ws, vault, "fs.delete_file", {"path": "Images/photo.png"})
+    assert del_preview["kind"] == "file_op"
+    assert del_preview["action"] == "delete"
+    del_res = execute_fs_tool(ws, vault, "fs.delete_file", {"path": "Images/photo.png"})
+    assert "Deleted 'Images/photo.png'" in del_res.output
+    assert not (ws / "Images" / "photo.png").exists()
+
+    with pytest.raises(ValueError, match="non-file"):
+        execute_fs_tool(ws, vault, "fs.delete_file", {"path": "Images"})
+

@@ -32,6 +32,8 @@ let settings = {
   globalMode: "ask_writes", // ask_writes | read_only | allow_chat
   toolRules: {}, // toolName -> default | always_ask | allow_chat | deny
   slashCommandEnabled: true,
+  includeWorkspaceSnapshot: true,
+  autoContinueSession: true,
   recentWorkspaces: [],
 };
 
@@ -119,6 +121,8 @@ function broadcastState() {
         type: "CONFIG_SYNC",
         tools: state.effectiveTools,
         slashCommandEnabled: settings.slashCommandEnabled,
+        includeWorkspaceSnapshot: settings.includeWorkspaceSnapshot !== false,
+        autoContinueSession: settings.autoContinueSession !== false,
         connected: bridgeState.connected,
       })
       .catch(() => {});
@@ -391,11 +395,21 @@ function getEffectiveToolRule(toolName) {
   return (settings.toolRules && settings.toolRules[toolName]) || "default";
 }
 
+function summarizeCall(call) {
+  const args = call.args || {};
+  if (call.tool === "fs.move_file") return `${call.tool}(${args.source || "?"} -> ${args.destination || "?"})`;
+  if (args.path) return `${call.tool}(${args.path})`;
+  return call.tool;
+}
+
 async function evaluateAndExecuteBatch(calls, tabId) {
   await loadSettings();
+  const list = calls || [];
   const results = [];
+  let approveBatchRemaining = false;
 
-  for (const call of calls || []) {
+  for (let idx = 0; idx < list.length; idx++) {
+    const call = list[idx];
     const callId = call.id || nextId();
     const toolName = String(call.tool || "");
     const args = call.args && typeof call.args === "object" ? call.args : {};
@@ -405,7 +419,7 @@ async function evaluateAndExecuteBatch(calls, tabId) {
     const isReadOnly = Boolean(
       toolMeta && toolMeta.annotations?.readOnlyHint === true && !toolMeta.annotations?.destructiveHint
     );
-    const isMutating = !isReadOnly || /write|patch|replace|delete|exec|send/i.test(toolName);
+    const isMutating = !isReadOnly || /write|patch|replace|move|delete|exec|send/i.test(toolName);
 
     // 1. Check Read-Only mode & explicit Deny rules
     if (rule === "deny") {
@@ -477,8 +491,11 @@ async function evaluateAndExecuteBatch(calls, tabId) {
     let approvalLabel = "auto";
 
     if (hasAlerts) {
-      // Secret copy alerts ALWAYS require human confirmation
+      // Secret copy / overwrite alerts ALWAYS require explicit human confirmation
       needsPrompt = true;
+    } else if (approveBatchRemaining && isMutating && rule !== "always_ask") {
+      needsPrompt = false;
+      approvalLabel = "approved_batch";
     } else if (rule === "always_ask") {
       needsPrompt = true;
     } else if (!isMutating) {
@@ -492,6 +509,17 @@ async function evaluateAndExecuteBatch(calls, tabId) {
     }
 
     if (needsPrompt) {
+      const remaining = list.length - idx;
+      const batchInfo =
+        list.length > 1
+          ? {
+              index: idx + 1,
+              total: list.length,
+              remaining,
+              remainingPreview: list.slice(idx, idx + 8).map(summarizeCall),
+            }
+          : null;
+
       const decision = await requestUserApproval(
         {
           kind: "tool",
@@ -499,6 +527,7 @@ async function evaluateAndExecuteBatch(calls, tabId) {
           args,
           preview: preview || { kind: "args", tool: toolName, args, alerts: [] },
           forceAsk: hasAlerts,
+          batchInfo,
         },
         tabId
       );
@@ -516,15 +545,30 @@ async function evaluateAndExecuteBatch(calls, tabId) {
         results.push({
           id: callId,
           tool: toolName,
-          output: `User DENIED execution of '${toolName}'. Explain next options without retrying this exact write.`,
+          output: `User DENIED execution of '${toolName}'. Explain next options without retrying this exact action.`,
           redacted_secrets: 0,
           isError: true,
           deniedByUser: true,
         });
-        continue;
+        // Cancel remaining calls in this same batch instead of re-prompting one by one
+        for (let j = idx + 1; j < list.length; j++) {
+          const skipped = list[j];
+          results.push({
+            id: skipped.id || nextId(),
+            tool: String(skipped.tool || ""),
+            output: `Cancelled because user denied earlier call '${toolName}' in this batch.`,
+            redacted_secrets: 0,
+            isError: true,
+            deniedByUser: true,
+          });
+        }
+        break;
       }
 
-      if (decision === "allow_chat" && !hasAlerts) {
+      if (decision === "approve_batch" && !hasAlerts) {
+        approveBatchRemaining = true;
+        approvalLabel = "approved_batch";
+      } else if (decision === "allow_chat" && !hasAlerts) {
         sessionChatGrants[toolName] = "allow_chat";
         approvalLabel = "approved_session";
       } else {
@@ -539,6 +583,8 @@ async function evaluateAndExecuteBatch(calls, tabId) {
         arguments: args,
         approval: approvalLabel,
       });
+      const logDetail =
+        preview?.destination ? `${preview.source} -> ${preview.destination}` : preview?.path || args?.path || "";
       pushLog({
         tool: toolName,
         approval: approvalLabel,
@@ -547,7 +593,7 @@ async function evaluateAndExecuteBatch(calls, tabId) {
         rehydrated: res.rehydrated_secrets || 0,
         truncated: Boolean(res.truncated),
         alerts: res.alerts || alerts,
-        detail: preview?.path || args?.path || "",
+        detail: logDetail,
       });
       broadcastState();
       results.push({ id: callId, tool: toolName, ...res });
@@ -644,6 +690,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg.type === "FETCH_AUDIT") {
         const data = await rpc("audit/list", { limit: msg.limit || 100 });
         sendResponse({ ok: true, entries: data.entries || [] });
+      } else if (msg.type === "GET_WORKSPACE_SNAPSHOT") {
+        if (
+          settings.includeWorkspaceSnapshot === false ||
+          !bridgeState.connected ||
+          !getEffectiveTools().some((t) => t.server === "fs")
+        ) {
+          sendResponse({ ok: true, snapshot: null });
+          return;
+        }
+        try {
+          const snapshot = await rpc("workspace/snapshot", { limit: msg.limit || 60 });
+          sendResponse({ ok: true, snapshot });
+        } catch (_) {
+          sendResponse({ ok: true, snapshot: null });
+        }
       } else if (msg.type === "TAB_REGISTER") {
         if (tabId) {
           chatTabs.set(tabId, {
@@ -661,6 +722,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           connected: bridgeState.connected,
           tools: getEffectiveTools(),
           slashCommandEnabled: settings.slashCommandEnabled,
+          includeWorkspaceSnapshot: settings.includeWorkspaceSnapshot !== false,
+          autoContinueSession: settings.autoContinueSession !== false,
         });
       } else if (msg.type === "TAB_STATUS") {
         if (tabId) {
