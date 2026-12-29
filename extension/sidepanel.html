@@ -88,9 +88,10 @@
           <span id="tabBadge" class="pill pill-muted">No chat tab</span>
         </div>
       </div>
-      <textarea id="promptInput" rows="2" placeholder="Describe task... (or type /mcp <task> directly in ChatGPT/Gemini)"></textarea>
+      <textarea id="promptInput" rows="2" placeholder="Describe task... (or type /mcp <task> directly in any supported web chat)"></textarea>
       <div class="row gap-xs mt-xs">
         <button id="sendPromptBtn" class="btn btn-primary flex-1">Send via novaMCP</button>
+        <button id="reinjectBtn" class="btn btn-muted btn-xs" title="Re-inject tool rules & nonce into active conversation">Re-inject Rules</button>
         <button id="pickBtn" class="btn btn-muted btn-xs" title="Pick chat input box">Pick</button>
         <button id="checkBtn" class="btn btn-muted btn-xs" title="Scan latest assistant reply">Check</button>
         <button id="stopBtn" class="btn btn-muted btn-xs" title="Stop waiting">Stop</button>
@@ -156,6 +157,17 @@
       <p class="hint">
         Secret-copy alerts always override <em>Allow Chat</em> and require explicit human approval.
       </p>
+      <div class="section-title mt-sm">Turn Safety Limits</div>
+      <div class="row gap-xs mb-sm">
+        <div class="flex-1">
+          <div class="field-label">Auto-checkpoint turns (0=off)</div>
+          <input id="autoBudgetInput" type="number" min="0" max="50" value="4" />
+        </div>
+        <div class="flex-1">
+          <div class="field-label">Max turns cap</div>
+          <input id="hardCapInput" type="number" min="1" max="100" value="15" />
+        </div>
+      </div>
       <div class="section-title mt-sm">Per-Tool Overrides</div>
       <div id="toolRulesList" class="stack-xs"></div>
     </section>

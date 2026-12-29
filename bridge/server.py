@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import OrderedDict
 import contextlib
 import json
 import os
+import re
 import secrets
 import struct
 import sys
@@ -78,14 +80,215 @@ def seed_demo_workspace(workspace: Path) -> None:
         )
 
 
-def trim_output(text: str, max_chars: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
+BRIDGE_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "bridge.read_output_page",
+        "server": "bridge",
+        "category": "Utility",
+        "description": "Read a subsequent chunk of a truncated tool output using its ref_id and character offset.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ref_id": {"type": "string", "description": "Output reference ID shown in a truncated tool response (e.g. 'out_1')"},
+                "offset": {"type": "integer", "description": "0-indexed character offset (default 0)"},
+                "limit": {"type": "integer", "description": "Characters to return (default 2000)"},
+            },
+            "required": ["ref_id"],
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False},
+    },
+]
+
+
+class OutputPageCache:
+    """Bounded ephemeral cache of already-redacted tool outputs for offset pagination."""
+
+    def __init__(self, max_entries: int = 50) -> None:
+        self._max_entries = max_entries
+        self._counter = 0
+        self._entries: OrderedDict[str, str] = OrderedDict()
+
+    def clear(self) -> None:
+        self._counter = 0
+        self._entries.clear()
+
+    def store(self, redacted_text: str) -> str:
+        self._counter += 1
+        ref_id = f"out_{self._counter}"
+        self._entries[ref_id] = redacted_text
+        self._entries.move_to_end(ref_id)
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+        return ref_id
+
+    def read_page(self, ref_id: str, offset: int = 0, limit: int = 2000, max_limit: int = MAX_OUTPUT_CHARS) -> str:
+        if ref_id not in self._entries:
+            raise KeyError(f"Output ref_id '{ref_id}' not found or expired.")
+        self._entries.move_to_end(ref_id)
+        text = self._entries[ref_id]
+        total = len(text)
+        if offset < 0:
+            raise ValueError("offset must be >= 0.")
+        if limit < 1:
+            raise ValueError("limit must be >= 1.")
+        effective_limit = min(limit, max_limit)
+        if offset >= total:
+            return f"[Output Page ref_id={ref_id}: offset={offset} >= total_chars={total}, end of output]"
+        end = min(total, offset + effective_limit)
+        has_more = end < total
+        header = (
+            f"[Output Page ref_id={ref_id} | chars {offset}-{end} of {total} | "
+            f"has_more={'true' if has_more else 'false'}"
+            + (f" | next_offset={end}" if has_more else "")
+            + "]"
+        )
+        return f"{header}\n{text[offset:end]}"
+
+
+_LOG_OR_TRACE_RE = re.compile(
+    r"(?m)^(?:\[?(?:ERROR|WARN|FATAL|CRITICAL|INFO)\]?|Traceback \(most recent call last\):|\s+File \".*\", line \d+|[\w.]*(?:Error|Exception):)"
+)
+
+
+def _trim_json_output(parsed: Any, max_chars: int, ref_id: str | None) -> str | None:
+    hint = (
+        f"Use bridge.read_output_page(ref_id='{ref_id}', offset=0) or narrower filters."
+        if ref_id
+        else "Use narrower filters or pagination."
+    )
+
+    # File list JSON: {"files": [...]}
+    if isinstance(parsed, dict) and isinstance(parsed.get("files"), list):
+        files = parsed["files"]
+        total = len(files)
+        kept: list[Any] = []
+        base_meta: dict[str, Any] = {
+            "files": kept,
+            "total_files": total,
+            "shown_files": 0,
+            "truncated": True,
+        }
+        if ref_id:
+            base_meta["ref_id"] = ref_id
+        base_meta["hint"] = hint
+
+        for item in files:
+            kept.append(item)
+            base_meta["shown_files"] = len(kept)
+            candidate = json.dumps(base_meta, ensure_ascii=False)
+            if len(candidate) > max_chars and len(kept) > 1:
+                kept.pop()
+                base_meta["shown_files"] = len(kept)
+                break
+            if len(candidate) > max_chars:
+                kept.pop()
+                base_meta["shown_files"] = 0
+                break
+        return json.dumps(base_meta, ensure_ascii=False)
+
+    # Generic JSON list
+    if isinstance(parsed, list):
+        total = len(parsed)
+        kept = []
+        wrapper: dict[str, Any] = {
+            "items": kept,
+            "total_items": total,
+            "shown_items": 0,
+            "truncated": True,
+        }
+        if ref_id:
+            wrapper["ref_id"] = ref_id
+        wrapper["hint"] = hint
+
+        for item in parsed:
+            kept.append(item)
+            wrapper["shown_items"] = len(kept)
+            candidate = json.dumps(wrapper, ensure_ascii=False)
+            if len(candidate) > max_chars:
+                kept.pop()
+                wrapper["shown_items"] = len(kept)
+                break
+        if kept:
+            return json.dumps(wrapper, ensure_ascii=False)
+        return None
+
+    # Generic JSON object
+    if isinstance(parsed, dict):
+        compact: dict[str, Any] = {}
+        meta_keys: dict[str, Any] = {"_truncated": True, "_hint": hint}
+        if ref_id:
+            meta_keys["_ref_id"] = ref_id
+        for k, v in parsed.items():
+            trial = {**compact, k: v, **meta_keys}
+            if len(json.dumps(trial, ensure_ascii=False)) <= max_chars:
+                compact[k] = v
+            else:
+                preview_val = v if isinstance(v, (int, float, bool)) or v is None else f"{str(v)[:120]}..."
+                trial_preview = {**compact, k: preview_val, **meta_keys}
+                if len(json.dumps(trial_preview, ensure_ascii=False)) <= max_chars:
+                    compact[k] = preview_val
+        result_obj = {**compact, **meta_keys}
+        serialized = json.dumps(result_obj, ensure_ascii=False)
+        if len(serialized) <= max_chars:
+            return serialized
+        return None
+
+    return None
+
+
+def smart_trim_output(
+    text: str,
+    *,
+    tool_name: str = "",
+    max_chars: int = MAX_OUTPUT_CHARS,
+    ref_id: str | None = None,
+) -> tuple[str, bool]:
+    """Structure-aware truncation: valid JSON subsetting for lists/objects, head+tail for logs/text."""
     if len(text) <= max_chars:
         return text, False
-    omitted = len(text) - max_chars
-    return (
-        f"{text[:max_chars]}\n... [TRUNCATED: {omitted} chars omitted. Use fs.read_lines or fs.grep to inspect further.]",
-        True,
+
+    stripped = text.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            parsed = json.loads(text)
+            json_trimmed = _trim_json_output(parsed, max_chars, ref_id)
+            if json_trimmed is not None:
+                return json_trimmed, True
+        except json.JSONDecodeError:
+            pass
+
+    is_log_or_trace = bool(_LOG_OR_TRACE_RE.search(text)) or tool_name in ("fs.read_file",) and (
+        "Traceback" in text or "[ERROR]" in text
     )
+    head_ratio = 0.35 if is_log_or_trace else 0.60
+
+    page_hint = f" | page via bridge.read_output_page(ref_id='{ref_id}', offset=0)" if ref_id else ""
+    est_marker = f"\n\n... [TRUNCATED: 000000 chars omitted (0000 lines){page_hint}] ...\n\n"
+    budget = max(80, max_chars - len(est_marker))
+    head_len = max(40, int(budget * head_ratio))
+    tail_len = max(40, budget - head_len)
+
+    omitted_slice = text[head_len : len(text) - tail_len]
+    omitted_chars = len(omitted_slice)
+    omitted_lines = omitted_slice.count("\n")
+    marker = (
+        f"\n\n... [TRUNCATED: {omitted_chars} chars omitted ({omitted_lines} lines){page_hint}] ...\n\n"
+    )
+
+    # Re-balance if actual marker was shorter/longer than estimate
+    excess = (head_len + len(marker) + tail_len) - max_chars
+    if excess > 0:
+        trim_head = min(head_len - 20, excess // 2 + (excess % 2))
+        trim_tail = min(tail_len - 20, excess - trim_head)
+        head_len = max(20, head_len - trim_head)
+        tail_len = max(20, tail_len - trim_tail)
+
+    return f"{text[:head_len]}{marker}{text[-tail_len:]}", True
+
+
+def trim_output(text: str, max_chars: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
+    """Backward-compatible wrapper around smart_trim_output."""
+    return smart_trim_output(text, max_chars=max_chars)
 
 
 class NovaMCPBridge:
@@ -109,6 +312,7 @@ class NovaMCPBridge:
         self.max_output_chars = max_output_chars
         self.transport_mode = transport_mode
         self.vault = RedactionVault()
+        self.output_cache = OutputPageCache()
         self.audit = AuditLogger(audit_log)
         self.aggregator = MCPAggregator(self.servers_config, self.workspace)
         self._state_lock = asyncio.Lock()
@@ -141,11 +345,22 @@ class NovaMCPBridge:
             "toolCount": len(FS_TOOLS),
         }
 
+    def _bridge_server_info(self) -> dict[str, Any]:
+        return {
+            "name": "bridge",
+            "transport": "builtin",
+            "category": "Utility",
+            "enabled": True,
+            "status": "connected",
+            "error": None,
+            "toolCount": len(BRIDGE_TOOLS),
+        }
+
     def list_all_tools(self) -> list[dict[str, Any]]:
-        return list(FS_TOOLS) + self.aggregator.list_tools()
+        return list(FS_TOOLS) + list(BRIDGE_TOOLS) + self.aggregator.list_tools()
 
     def list_all_servers(self) -> list[dict[str, Any]]:
-        return [self._fs_server_info()] + self.aggregator.list_servers()
+        return [self._fs_server_info(), self._bridge_server_info()] + self.aggregator.list_servers()
 
     def _build_state_payload(self) -> dict[str, Any]:
         policy = IgnorePolicy(self.workspace)
@@ -247,6 +462,7 @@ class NovaMCPBridge:
                 async with self._state_lock:
                     self.workspace = candidate
                     self.vault.clear()
+                    self.output_cache.clear()
                     await self.aggregator.reload(self.workspace)
                     self.audit.record(
                         event="workspace_switch",
@@ -320,7 +536,20 @@ class NovaMCPBridge:
         is_error = False
 
         try:
-            if name.startswith("fs."):
+            if name == "bridge.read_output_page":
+                ref_id = str(arguments.get("ref_id") or "")
+                offset = arguments.get("offset", 0)
+                limit = arguments.get("limit", 2000)
+                if not isinstance(offset, int) or isinstance(offset, bool):
+                    raise ValueError("offset must be an integer.")
+                if not isinstance(limit, int) or isinstance(limit, bool):
+                    raise ValueError("limit must be an integer.")
+                clean_out = self.output_cache.read_page(
+                    ref_id, offset=offset, limit=limit, max_limit=self.max_output_chars
+                )
+                final_out, truncated = clean_out, False
+                ref_stored: str | None = None
+            elif name.startswith("fs."):
                 fs_res = execute_fs_tool(self.workspace, self.vault, name, arguments)
                 rehydrated_count = fs_res.rehydrated_count
                 alerts = list(fs_res.alerts)
@@ -329,13 +558,26 @@ class NovaMCPBridge:
                     redacted_count = fs_res.redacted_count
                 else:
                     clean_out, redacted_count = self.vault.redact(fs_res.output, source=fs_res.source)
+                ref_stored = self.output_cache.store(clean_out) if len(clean_out) > self.max_output_chars else None
+                final_out, truncated = smart_trim_output(
+                    clean_out,
+                    tool_name=name,
+                    max_chars=self.max_output_chars,
+                    ref_id=ref_stored,
+                )
             elif self.aggregator.has_tool(name):
                 raw_out, is_error = await self.aggregator.call_tool(name, arguments)
                 clean_out, redacted_count = self.vault.redact(raw_out, source=f"mcp:{name}")
+                ref_stored = self.output_cache.store(clean_out) if len(clean_out) > self.max_output_chars else None
+                final_out, truncated = smart_trim_output(
+                    clean_out,
+                    tool_name=name,
+                    max_chars=self.max_output_chars,
+                    ref_id=ref_stored,
+                )
             else:
                 raise ValueError(f"Unknown tool: {name}")
 
-            final_out, truncated = trim_output(clean_out, self.max_output_chars)
             tagged_out = wrap_untrusted_output(final_out, name)
             duration_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -352,7 +594,7 @@ class NovaMCPBridge:
                 duration_ms=duration_ms,
                 alerts=alerts,
             )
-            return {
+            result_obj: dict[str, Any] = {
                 "output": tagged_out,
                 "redacted_secrets": redacted_count,
                 "rehydrated_secrets": rehydrated_count,
@@ -360,6 +602,9 @@ class NovaMCPBridge:
                 "truncated": truncated,
                 "isError": is_error,
             }
+            if ref_stored:
+                result_obj["ref_id"] = ref_stored
+            return result_obj
         except Exception as exc:
             duration_ms = (time.perf_counter() - t0) * 1000.0
             err_msg = f"Tool error: {exc}"

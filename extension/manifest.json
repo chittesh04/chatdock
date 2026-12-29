@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "novaMCP",
-  "version": "0.4.0",
-  "description": "Privacy-preserving, native-messaging MCP bridge with visual diff approval and multi-server tool filtering for web AI chats.",
+  "version": "0.5.0",
+  "description": "Privacy-preserving, native-messaging MCP bridge with pluggable chat adapters, visual diffs, and smart output paging.",
   "permissions": ["storage", "nativeMessaging", "sidePanel"],
   "action": {
     "default_title": "Open novaMCP Side Panel"
@@ -15,7 +15,18 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://chatgpt.com/*", "https://gemini.google.com/*"],
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://gemini.google.com/*",
+        "https://claude.ai/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://grok.com/*",
+        "https://x.com/i/grok*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

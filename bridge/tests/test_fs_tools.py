@@ -234,3 +234,35 @@ def test_move_file_and_delete_file_with_binary_and_policies(tmp_path: Path):
     with pytest.raises(ValueError, match="non-file"):
         execute_fs_tool(ws, vault, "fs.delete_file", {"path": "Images"})
 
+
+def test_list_files_pagination_and_move_whitespace_fallback(tmp_path: Path):
+    ws = tmp_path / "ws_space"
+    ws.mkdir()
+    (ws / "Q I  PPR 2026.pdf").write_bytes(b"%PDF")
+    (ws / "Visit 1 apr .pdf").write_bytes(b"%PDF")
+    (ws / "z_last.txt").write_text("z", encoding="utf-8")
+    vault = RedactionVault()
+
+    page1 = execute_fs_tool(ws, vault, "fs.list_files", {"offset": 0, "limit": 2})
+    d1 = json.loads(page1.output)
+    assert d1["total_files"] == 3
+    assert len(d1["files"]) == 2
+    assert d1["has_more"] is True
+
+    page2 = execute_fs_tool(ws, vault, "fs.list_files", {"offset": 2, "limit": 2})
+    d2 = json.loads(page2.output)
+    assert d2["files"] == ["z_last.txt"]
+    assert d2["has_more"] is False
+
+    # Collapsed whitespace matches uniquely on disk
+    execute_fs_tool(ws, vault, "fs.move_file", {"source": "Q I PPR 2026.pdf", "destination": "Business/Q I PPR 2026.pdf"})
+    assert (ws / "Business" / "Q I PPR 2026.pdf").is_file()
+    execute_fs_tool(ws, vault, "fs.move_file", {"source": "Visit 1 apr.pdf", "destination": "Business/Visit 1 apr.pdf"})
+    assert (ws / "Business" / "Visit 1 apr.pdf").is_file()
+
+    # Ambiguous whitespace collision refuses to guess
+    (ws / "doc  1.pdf").write_bytes(b"a")
+    (ws / "doc   1.pdf").write_bytes(b"b")
+    with pytest.raises(FileNotFoundError):
+        execute_fs_tool(ws, vault, "fs.move_file", {"source": "doc 1.pdf", "destination": "out/doc 1.pdf"})
+

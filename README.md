@@ -1,6 +1,6 @@
 # novaMCP
 
-Privacy-preserving, native-messaging MCP bridge with visual diff approvals, surgical file tools, session secret re-hydration, and multi-server aggregation for ChatGPT and Gemini web chats.
+Privacy-preserving, native-messaging MCP bridge with pluggable web chat adapters, visual diff approvals, surgical file tools, smart output paging, and multi-server aggregation.
 
 ## Setup
 

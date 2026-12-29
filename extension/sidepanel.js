@@ -5,6 +5,9 @@
   let auditEntries = [];
   let showingDiskAudit = false;
   let connDrawerManuallyToggled = false;
+  let renderedApprovalId = null;
+  let workspaceDirty = false;
+  let lastSyncedWorkspace = "";
 
   const port = chrome.runtime.connect({ name: "sidepanel" });
   port.onMessage.addListener((msg) => {
@@ -33,13 +36,50 @@
     return span;
   }
 
-  function renderDiffGate(approval) {
+  function buildDiffLineRow(line) {
+    const row = document.createElement("div");
+    row.className = `diff-line diff-${line.type}`;
+
+    const oldNo = document.createElement("span");
+    oldNo.className = "diff-ln";
+    oldNo.textContent = line.old_no ?? "";
+
+    const newNo = document.createElement("span");
+    newNo.className = "diff-ln";
+    newNo.textContent = line.new_no ?? "";
+
+    const sign = document.createElement("span");
+    sign.className = "diff-sign";
+    sign.textContent = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
+
+    const txt = document.createElement("span");
+    txt.textContent = line.text || "";
+
+    row.append(oldNo, newNo, sign, txt);
+    return row;
+  }
+
+  function renderDiffGate(approval, state) {
     const container = $("approvalSection");
-    clearEl(container);
     if (!approval) {
+      renderedApprovalId = null;
+      clearEl(container);
       container.classList.add("hidden");
       return;
     }
+
+    const diffWrap = Boolean(state?.settings?.diffWrap);
+    // Avoid clobbering user's typed deny feedback or expanded diff state on unrelated STATE_UPDATEs
+    if (renderedApprovalId === approval.approvalId && container.childNodes.length > 0) {
+      const existingDiff = container.querySelector(".diff-container");
+      if (existingDiff) existingDiff.classList.toggle("diff-wrap", diffWrap);
+      const wrapBtn = container.querySelector(".diff-wrap-toggle");
+      if (wrapBtn) wrapBtn.textContent = `Line Wrap: ${diffWrap ? "On" : "Off"}`;
+      return;
+    }
+
+    renderedApprovalId = approval.approvalId;
+    clearEl(container);
     container.classList.remove("hidden");
 
     const hdr = document.createElement("div");
@@ -102,8 +142,23 @@
     }
 
     if (preview.kind === "diff") {
+      const toolbar = document.createElement("div");
+      toolbar.className = "diff-toolbar";
+      const wrapBtn = document.createElement("button");
+      wrapBtn.className = "btn btn-muted btn-xs diff-wrap-toggle";
+      wrapBtn.textContent = `Line Wrap: ${diffWrap ? "On" : "Off"}`;
+      toolbar.appendChild(wrapBtn);
+      container.appendChild(toolbar);
+
       const diffBox = document.createElement("div");
-      diffBox.className = "diff-container";
+      diffBox.className = `diff-container${diffWrap ? " diff-wrap" : ""}`;
+      wrapBtn.onclick = () => {
+        const nextWrap = !diffBox.classList.contains("diff-wrap");
+        diffBox.classList.toggle("diff-wrap", nextWrap);
+        wrapBtn.textContent = `Line Wrap: ${nextWrap ? "On" : "Off"}`;
+        sendMsg({ type: "UPDATE_SETTINGS", patch: { diffWrap: nextWrap } });
+      };
+
       const hunks = preview.hunks || [];
       if (!hunks.length) {
         const empty = document.createElement("div");
@@ -111,35 +166,53 @@
         empty.textContent = "No line changes detected.";
         diffBox.appendChild(empty);
       } else {
-        for (const hunk of hunks) {
+        hunks.forEach((hunk, hunkIdx) => {
+          if (hunkIdx > 0) {
+            const prev = hunks[hunkIdx - 1];
+            const gap = hunk.old_start - (prev.old_start + prev.old_count);
+            if (gap > 0) {
+              const gapEl = document.createElement("div");
+              gapEl.className = "diff-gap-bar";
+              gapEl.textContent = `⋯ ${gap} unchanged line${gap === 1 ? "" : "s"} omitted`;
+              diffBox.appendChild(gapEl);
+            }
+          }
+
           const hHdr = document.createElement("div");
           hHdr.className = "diff-hunk-hdr";
           hHdr.textContent = `@@ -${hunk.old_start},${hunk.old_count} +${hunk.new_start},${hunk.new_count} @@`;
           diffBox.appendChild(hHdr);
 
-          for (const line of hunk.lines || []) {
-            const row = document.createElement("div");
-            row.className = `diff-line diff-${line.type}`;
-
-            const oldNo = document.createElement("span");
-            oldNo.className = "diff-ln";
-            oldNo.textContent = line.old_no ?? "";
-
-            const newNo = document.createElement("span");
-            newNo.className = "diff-ln";
-            newNo.textContent = line.new_no ?? "";
-
-            const sign = document.createElement("span");
-            sign.className = "diff-sign";
-            sign.textContent = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
-
-            const txt = document.createElement("span");
-            txt.textContent = line.text || "";
-
-            row.append(oldNo, newNo, sign, txt);
-            diffBox.appendChild(row);
+          const hunkLines = hunk.lines || [];
+          let i = 0;
+          while (i < hunkLines.length) {
+            if (hunkLines[i].type !== "ctx") {
+              diffBox.appendChild(buildDiffLineRow(hunkLines[i]));
+              i++;
+              continue;
+            }
+            let j = i;
+            while (j < hunkLines.length && hunkLines[j].type === "ctx") j++;
+            const ctxRun = hunkLines.slice(i, j);
+            if (ctxRun.length <= 4) {
+              for (const ln of ctxRun) diffBox.appendChild(buildDiffLineRow(ln));
+            } else {
+              for (const ln of ctxRun.slice(0, 2)) diffBox.appendChild(buildDiffLineRow(ln));
+              const hidden = ctxRun.slice(2, ctxRun.length - 2);
+              const collapseBtn = document.createElement("button");
+              collapseBtn.className = "diff-collapse-btn";
+              collapseBtn.textContent = `⋯ Show ${hidden.length} unchanged context lines`;
+              collapseBtn.onclick = () => {
+                const frag = document.createDocumentFragment();
+                for (const ln of hidden) frag.appendChild(buildDiffLineRow(ln));
+                collapseBtn.replaceWith(frag);
+              };
+              diffBox.appendChild(collapseBtn);
+              for (const ln of ctxRun.slice(ctxRun.length - 2)) diffBox.appendChild(buildDiffLineRow(ln));
+            }
+            i = j;
           }
-        }
+        });
       }
       container.appendChild(diffBox);
     } else if (preview.kind === "file_op") {
@@ -228,12 +301,23 @@
       container.appendChild(batchBox);
     }
 
+    let denyInput = null;
+    if (approval.kind === "tool") {
+      denyInput = document.createElement("input");
+      denyInput.id = "denyReasonInput";
+      denyInput.type = "text";
+      denyInput.style.marginBottom = "6px";
+      denyInput.placeholder = "Optional feedback if denying (e.g. Only edit lines 40-55)...";
+      container.appendChild(denyInput);
+    }
+
     const btnRow = document.createElement("div");
     btnRow.className = "row gap-xs";
 
     const approveBtn = document.createElement("button");
     approveBtn.className = "btn btn-ok flex-1";
-    approveBtn.textContent = approval.kind === "checkpoint" ? "Continue +4 Turns" : "Approve Once";
+    const budgetLabel = Number(state?.settings?.autoBudget ?? 4);
+    approveBtn.textContent = approval.kind === "checkpoint" ? `Continue +${budgetLabel} Turns` : "Approve Once";
     approveBtn.onclick = () => sendMsg({ type: "RESOLVE_APPROVAL", approvalId: approval.approvalId, decision: "approve_once" });
     btnRow.appendChild(approveBtn);
 
@@ -264,7 +348,13 @@
     const denyBtn = document.createElement("button");
     denyBtn.className = "btn btn-danger";
     denyBtn.textContent = "Deny";
-    denyBtn.onclick = () => sendMsg({ type: "RESOLVE_APPROVAL", approvalId: approval.approvalId, decision: "deny" });
+    denyBtn.onclick = () =>
+      sendMsg({
+        type: "RESOLVE_APPROVAL",
+        approvalId: approval.approvalId,
+        decision: "deny",
+        reason: denyInput ? denyInput.value.trim() : "",
+      });
     btnRow.appendChild(denyBtn);
 
     container.appendChild(btnRow);
@@ -422,6 +512,13 @@
     document.querySelectorAll("#globalPolicyBar .seg-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.mode === globalMode);
     });
+
+    if (document.activeElement !== $("autoBudgetInput")) {
+      $("autoBudgetInput").value = String(state.settings?.autoBudget ?? 4);
+    }
+    if (document.activeElement !== $("hardCapInput")) {
+      $("hardCapInput").value = String(state.settings?.hardCap ?? 15);
+    }
 
     const container = $("toolRulesList");
     clearEl(container);
@@ -585,9 +682,14 @@
       errBanner.classList.add("hidden");
     }
 
-    // Workspace
-    if (document.activeElement !== $("workspaceInput")) {
-      $("workspaceInput").value = bridge.workspace || "";
+    // Workspace (preserve unsaved user edits in workspaceInput across background updates)
+    const serverWs = bridge.workspace || "";
+    if (serverWs !== lastSyncedWorkspace) {
+      lastSyncedWorkspace = serverWs;
+      workspaceDirty = false;
+    }
+    if (!workspaceDirty && document.activeElement !== $("workspaceInput")) {
+      $("workspaceInput").value = serverWs;
     }
     $("ignoreBadge").textContent = bridge.hasMcpignore ? "🛡️ .mcpignore active" : "default ignores";
     $("ignoreBadge").className = `pill ${bridge.hasMcpignore ? "pill-ok" : "pill-muted"}`;
@@ -602,6 +704,7 @@
       chip.textContent = base;
       chip.title = wsPath;
       chip.onclick = async () => {
+        workspaceDirty = false;
         $("loopStatus").textContent = `Switching workspace to ${wsPath}...`;
         const res = await sendMsg({ type: "SWITCH_WORKSPACE", path: wsPath });
         if (!res?.ok) $("loopStatus").textContent = `Switch error: ${res?.error}`;
@@ -616,7 +719,8 @@
 
     if (tabs && tabs.length) {
       const activeTab = tabs[tabs.length - 1];
-      $("tabBadge").textContent = activeTab.host || "Connected tab";
+      const tabLabel = activeTab.adapterId ? `${activeTab.host} (${activeTab.adapterId})` : (activeTab.host || "Connected tab");
+      $("tabBadge").textContent = tabLabel;
       $("tabBadge").className = "pill pill-ok";
       $("loopStatus").textContent = activeTab.statusText || "Ready.";
 
@@ -652,14 +756,14 @@
         nudgeArea.appendChild(btn);
       }
     } else {
-      $("tabBadge").textContent = "Open ChatGPT/Gemini";
+      $("tabBadge").textContent = "Open Web Chat";
       $("tabBadge").className = "pill pill-muted";
       $("sessionBadge").classList.add("hidden");
       $("endSessionBtn").classList.add("hidden");
       clearEl($("nudgeContainer"));
     }
 
-    renderDiffGate(pendingApproval);
+    renderDiffGate(pendingApproval, state);
     renderServers(bridge.servers);
     renderTools(state);
     renderPermissions(state);
@@ -713,9 +817,20 @@
   $("disconnectBtn").onclick = () => sendMsg({ type: "DISCONNECT" });
   $("disconnectWsBtn").onclick = () => sendMsg({ type: "DISCONNECT" });
 
+  $("workspaceInput").oninput = () => {
+    workspaceDirty = true;
+  };
+  $("workspaceInput").onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("switchWorkspaceBtn").click();
+    }
+  };
+
   $("switchWorkspaceBtn").onclick = async () => {
     const path = $("workspaceInput").value.trim();
     if (!path) return;
+    workspaceDirty = false;
     $("loopStatus").textContent = `Switching workspace to ${path}...`;
     const res = await sendMsg({ type: "SWITCH_WORKSPACE", path });
     if (!res?.ok) $("loopStatus").textContent = `Workspace switch error: ${res?.error}`;
@@ -738,6 +853,12 @@
     } else {
       $("loopStatus").textContent = res?.error || "Could not send prompt to chat tab.";
     }
+  };
+
+  $("reinjectBtn").onclick = async () => {
+    $("loopStatus").textContent = "Re-injecting tool rules into active chat...";
+    const res = await sendMsg({ type: "FORWARD_TO_TAB", payload: { type: "REINJECT_RULES" } });
+    if (!res?.ok) $("loopStatus").textContent = res?.error || "Open a supported web chat tab first.";
   };
 
   $("pickBtn").onclick = async () => {
@@ -774,6 +895,17 @@
   document.querySelectorAll("#globalPolicyBar .seg-btn").forEach((btn) => {
     btn.onclick = () => sendMsg({ type: "UPDATE_SETTINGS", patch: { globalMode: btn.dataset.mode } });
   });
+
+  $("autoBudgetInput").onchange = () => {
+    const val = Math.max(0, Math.min(50, parseInt($("autoBudgetInput").value, 10) || 0));
+    $("autoBudgetInput").value = String(val);
+    sendMsg({ type: "UPDATE_SETTINGS", patch: { autoBudget: val } });
+  };
+  $("hardCapInput").onchange = () => {
+    const val = Math.max(1, Math.min(100, parseInt($("hardCapInput").value, 10) || 15));
+    $("hardCapInput").value = String(val);
+    sendMsg({ type: "UPDATE_SETTINGS", patch: { hardCap: val } });
+  };
 
   $("resetGrantsBtn").onclick = () => sendMsg({ type: "RESET_CHAT_GRANTS" });
 

@@ -117,6 +117,7 @@ body {
 
 input[type="text"],
 input[type="password"],
+input[type="number"],
 textarea,
 select {
   width: 100%;
@@ -353,6 +354,45 @@ select.compact-select {
   grid-template-columns: 32px 32px 14px 1fr;
   white-space: pre;
   padding: 0 6px;
+}
+
+.diff-container.diff-wrap .diff-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-collapse-btn {
+  display: block;
+  width: 100%;
+  background: #0f172a;
+  color: #94a3b8;
+  border: none;
+  border-top: 1px solid #1e293b;
+  border-bottom: 1px solid #1e293b;
+  padding: 3px 8px;
+  font-size: 10.5px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.diff-collapse-btn:hover {
+  color: #e2e8f0;
+  background: #1e293b;
+}
+
+.diff-gap-bar {
+  background: #090e1a;
+  color: #64748b;
+  padding: 2px 8px;
+  font-size: 10px;
+  border-top: 1px dashed #1e293b;
+}
+
+.diff-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
 }
 
 .diff-ln {

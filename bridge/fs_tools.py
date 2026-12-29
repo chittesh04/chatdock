@@ -17,12 +17,14 @@ FS_TOOLS: list[dict[str, Any]] = [
         "name": "fs.list_files",
         "server": "fs",
         "category": "Coding",
-        "description": "List files inside the sandboxed workspace (honoring .mcpignore). Optional path subdir and glob pattern.",
+        "description": "List files inside the sandboxed workspace (honoring .mcpignore). Supports optional subdir, glob pattern, offset, and limit.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Optional subdirectory relative to workspace (default '.')"},
                 "pattern": {"type": "string", "description": "Optional filename/path glob filter, e.g. '*.py'"},
+                "offset": {"type": "integer", "description": "Optional 0-indexed start offset for pagination"},
+                "limit": {"type": "integer", "description": "Optional max entries to return"},
             },
             "required": [],
         },
@@ -473,6 +475,10 @@ def _build_structured_diff(
     }
 
 
+def _normalize_filename_spaces(name: str) -> str:
+    return re.sub(r"\s+", " ", name).replace(" .", ".").strip()
+
+
 def _validate_move_args(
     workspace: Path,
     args: dict[str, Any],
@@ -483,6 +489,19 @@ def _validate_move_args(
     overwrite = bool(args.get("overwrite", False))
 
     src = resolve_safe_path(workspace, src_rel, policy, for_write=True)
+    if not src.exists() and src.parent.is_dir():
+        wanted_norm = _normalize_filename_spaces(src.name)
+        matches: list[Path] = []
+        for sibling in src.parent.iterdir():
+            if _normalize_filename_spaces(sibling.name) == wanted_norm:
+                try:
+                    rel_sib = sibling.relative_to(workspace).as_posix()
+                    matches.append(resolve_safe_path(workspace, rel_sib, policy, for_write=True))
+                except (PermissionError, ValueError):
+                    continue
+        if len(matches) == 1:
+            src = matches[0]
+
     dst = resolve_safe_path(workspace, dst_rel, policy, for_write=True)
     src_posix = src.relative_to(workspace).as_posix()
     dst_posix = dst.relative_to(workspace).as_posix()
@@ -611,6 +630,13 @@ def execute_fs_tool(
         if not root.exists():
             raise FileNotFoundError(f"Path not found: {sub}")
         pattern = args.get("pattern")
+        offset = args.get("offset", 0)
+        limit = args.get("limit")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValueError("offset must be a non-negative integer.")
+        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
+            raise ValueError("limit must be a positive integer.")
+
         files = []
         for p in _iter_workspace_files(ws, root, policy):
             rel = p.relative_to(ws).as_posix()
@@ -618,6 +644,19 @@ def execute_fs_tool(
                 if not (fnmatch.fnmatchcase(p.name, pattern) or fnmatch.fnmatchcase(rel, pattern)):
                     continue
             files.append(rel)
+
+        if offset > 0 or limit is not None:
+            total_files = len(files)
+            sliced = files[offset : (offset + limit if limit is not None else None)]
+            return FsExecutionResult(
+                output=json.dumps({
+                    "files": sliced,
+                    "total_files": total_files,
+                    "offset": offset,
+                    "has_more": (offset + len(sliced)) < total_files,
+                }),
+                source=None,
+            )
         return FsExecutionResult(output=json.dumps({"files": files}), source=None)
 
     if name == "fs.read_file":

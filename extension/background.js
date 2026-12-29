@@ -34,6 +34,9 @@ let settings = {
   slashCommandEnabled: true,
   includeWorkspaceSnapshot: true,
   autoContinueSession: true,
+  autoBudget: 4,
+  hardCap: 15,
+  diffWrap: false,
   recentWorkspaces: [],
 };
 
@@ -76,6 +79,9 @@ function getEffectiveTools() {
     }
     if (preset === "All") {
       return overrides[t.name] !== false;
+    }
+    if (t.server === "bridge") {
+      return true;
     }
     if (preset === "Coding") {
       return t.category === "Coding" || t.server === "fs" || t.server === "git";
@@ -123,6 +129,8 @@ function broadcastState() {
         slashCommandEnabled: settings.slashCommandEnabled,
         includeWorkspaceSnapshot: settings.includeWorkspaceSnapshot !== false,
         autoContinueSession: settings.autoContinueSession !== false,
+        autoBudget: Number(settings.autoBudget ?? 4),
+        hardCap: Number(settings.hardCap ?? 15),
         connected: bridgeState.connected,
       })
       .catch(() => {});
@@ -520,7 +528,7 @@ async function evaluateAndExecuteBatch(calls, tabId) {
             }
           : null;
 
-      const decision = await requestUserApproval(
+      const resolution = await requestUserApproval(
         {
           kind: "tool",
           tool: toolName,
@@ -531,6 +539,8 @@ async function evaluateAndExecuteBatch(calls, tabId) {
         },
         tabId
       );
+      const decision = typeof resolution === "string" ? resolution : (resolution?.decision || "deny");
+      const denyReason = typeof resolution === "object" && resolution?.reason ? String(resolution.reason).trim() : "";
 
       if (decision === "deny") {
         await rpc("audit/record", {
@@ -539,13 +549,23 @@ async function evaluateAndExecuteBatch(calls, tabId) {
           approval: "denied",
           args,
           alerts,
+          detail: denyReason ? `Denied: ${denyReason}` : null,
         }).catch(() => {});
-        pushLog({ tool: toolName, approval: "denied", status: "denied", alerts });
+        pushLog({
+          tool: toolName,
+          approval: "denied",
+          status: "denied",
+          alerts,
+          detail: denyReason || preview?.path || args?.path || "",
+        });
         broadcastState();
+        const denyMsg = denyReason
+          ? `User DENIED execution of '${toolName}'. Feedback: ${denyReason}. Adjust your approach accordingly without retrying the rejected change.`
+          : `User DENIED execution of '${toolName}'. Explain next options without retrying this exact action.`;
         results.push({
           id: callId,
           tool: toolName,
-          output: `User DENIED execution of '${toolName}'. Explain next options without retrying this exact action.`,
+          output: denyMsg,
           redacted_secrets: 0,
           isError: true,
           deniedByUser: true,
@@ -556,7 +576,9 @@ async function evaluateAndExecuteBatch(calls, tabId) {
           results.push({
             id: skipped.id || nextId(),
             tool: String(skipped.tool || ""),
-            output: `Cancelled because user denied earlier call '${toolName}' in this batch.`,
+            output: denyReason
+              ? `Cancelled because user denied earlier call '${toolName}' (${denyReason}).`
+              : `Cancelled because user denied earlier call '${toolName}' in this batch.`,
             redacted_secrets: 0,
             isError: true,
             deniedByUser: true,
@@ -710,6 +732,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           chatTabs.set(tabId, {
             tabId,
             host: msg.host || "",
+            adapterId: msg.adapterId || "generic",
             title: msg.title || msg.host || "Chat Tab",
             statusText: msg.statusText || "Ready",
             activeNonce: msg.activeNonce || null,
@@ -724,6 +747,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           slashCommandEnabled: settings.slashCommandEnabled,
           includeWorkspaceSnapshot: settings.includeWorkspaceSnapshot !== false,
           autoContinueSession: settings.autoContinueSession !== false,
+          autoBudget: Number(settings.autoBudget ?? 4),
+          hardCap: Number(settings.hardCap ?? 15),
         });
       } else if (msg.type === "TAB_STATUS") {
         if (tabId) {
@@ -731,6 +756,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           chatTabs.set(tabId, {
             ...existing,
             host: msg.host ?? existing.host,
+            adapterId: msg.adapterId ?? existing.adapterId,
             title: msg.title ?? existing.title,
             statusText: msg.statusText ?? existing.statusText,
             activeNonce: msg.activeNonce !== undefined ? msg.activeNonce : existing.activeNonce,
@@ -747,7 +773,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const results = await evaluateAndExecuteBatch(msg.calls || [], tabId);
         sendResponse({ ok: true, results });
       } else if (msg.type === "REQUEST_CHECKPOINT") {
-        const decision = await requestUserApproval(
+        const resolution = await requestUserApproval(
           {
             kind: "checkpoint",
             tool: "Session Checkpoint",
@@ -757,6 +783,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           },
           tabId
         );
+        const decision = typeof resolution === "string" ? resolution : (resolution?.decision || "deny");
         sendResponse({ ok: true, approved: decision !== "deny" });
       } else if (msg.type === "RESOLVE_APPROVAL") {
         const pending = pendingApprovals.get(msg.approvalId);
@@ -768,12 +795,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         activeApprovalQueue = activeApprovalQueue.filter((item) => item.approvalId !== msg.approvalId);
         updateBadge();
         broadcastState();
-        pending.resolve(msg.decision || "deny");
+        pending.resolve({
+          decision: msg.decision || "deny",
+          reason: typeof msg.reason === "string" ? msg.reason.trim() : "",
+        });
         sendResponse({ ok: true });
       } else if (msg.type === "FORWARD_TO_TAB") {
         const targetId = msg.tabId || (await getPreferredChatTabId());
         if (!targetId) {
-          sendResponse({ ok: false, error: "No active ChatGPT or Gemini tab found. Open chatgpt.com or gemini.google.com." });
+          sendResponse({ ok: false, error: "No active web chat tab found (ChatGPT, Gemini, Claude, Perplexity, DeepSeek, Grok, or localhost WebUI)." });
           return;
         }
         const resp = await chrome.tabs.sendMessage(targetId, msg.payload);

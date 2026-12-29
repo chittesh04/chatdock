@@ -294,4 +294,70 @@ def test_workspace_snapshot_honors_ignore_limit_and_redaction(tmp_path: Path):
     assert all("alice@example.com" not in f for f in res["files"])
 
 
+def test_smart_truncation_json_head_tail_and_output_paging(tmp_path: Path):
+    ws = tmp_path / "smart_trunc"
+    ws.mkdir()
+    for i in range(40):
+        (ws / f"document_item_{i:03d}.txt").write_text("ok", encoding="utf-8")
+
+    log_lines = ["[INFO] Booting service..."] + [f"[INFO] Processing item {i}" for i in range(80)]
+    log_lines.append("Traceback (most recent call last):")
+    log_lines.append('  File "worker.py", line 42, in run')
+    log_lines.append("RuntimeError: Final root cause failure for user alice@example.com")
+    (ws / "app.log").write_text("\n".join(log_lines), encoding="utf-8")
+
+    bridge = NovaMCPBridge(
+        workspace=ws,
+        servers_config=tmp_path / "none.json",
+        audit_log=tmp_path / "trunc_audit.jsonl",
+        max_output_chars=450,
+        transport_mode="native",
+        seed_demo=False,
+    )
+
+    # 1. File list JSON truncation stays valid JSON and issues a ref_id
+    list_resp = asyncio.run(bridge.handle_rpc({
+        "id": "t1",
+        "method": "tools/call",
+        "params": {"name": "fs.list_files", "arguments": {}},
+    }))["result"]
+    assert list_resp["truncated"] is True
+    assert list_resp["ref_id"] == "out_1"
+    # Extract inner body between <tool_output ...> and </tool_output>
+    inner_json_str = "\n".join(list_resp["output"].splitlines()[1:-1])
+    parsed_list = json.loads(inner_json_str)
+    assert parsed_list["truncated"] is True
+    assert parsed_list["total_files"] == 41
+    assert parsed_list["shown_files"] > 0
+    assert parsed_list["ref_id"] == "out_1"
+
+    # 2. Log/traceback truncation preserves both head AND bottom root-cause error (with secrets redacted)
+    log_resp = asyncio.run(bridge.handle_rpc({
+        "id": "t2",
+        "method": "tools/call",
+        "params": {"name": "fs.read_file", "arguments": {"path": "app.log"}},
+    }))["result"]
+    assert log_resp["truncated"] is True
+    assert log_resp["redacted_secrets"] == 1
+    assert "[INFO] Booting service..." in log_resp["output"]
+    assert "RuntimeError: Final root cause failure" in log_resp["output"]
+    assert "alice@example.com" not in log_resp["output"]
+    assert "<REDACTED_EMAIL_1>" in log_resp["output"]
+    log_ref = log_resp["ref_id"]
+
+    # 3. Output paging retrieves full cached redacted output chunks cleanly
+    page_resp = asyncio.run(bridge.handle_rpc({
+        "id": "t3",
+        "method": "tools/call",
+        "params": {"name": "bridge.read_output_page", "arguments": {"ref_id": log_ref, "offset": 0, "limit": 300}},
+    }))["result"]
+    assert page_resp["isError"] is False
+    assert f"ref_id={log_ref}" in page_resp["output"]
+    assert "has_more=true" in page_resp["output"]
+
+    # Verify bridge.read_output_page is exposed in tools/list
+    tools_resp = asyncio.run(bridge.handle_rpc({"id": "t4", "method": "tools/list", "params": {}}))["result"]
+    assert any(t["name"] == "bridge.read_output_page" for t in tools_resp["tools"])
+
+
 
