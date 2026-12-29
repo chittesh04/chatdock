@@ -501,7 +501,7 @@ ${userText}`;
     <div class="card">
       <div class="row">
         <div id="dot" class="dot"></div>
-        <div class="title">novaMCP <span class="ver">v0.3.4</span></div>
+        <div class="title">novaMCP <span id="verLabel" class="ver"></span></div>
         <span id="toolCount" style="font-size:11px;color:#94a3b8;">0 tools</span>
       </div>
       <div class="row">
@@ -524,50 +524,89 @@ ${userText}`;
 
   const $ = (id) => shadow.getElementById(id);
   const setStatus = (msg) => { $("status").textContent = msg; };
+  $("verLabel").textContent = `v${chrome.runtime.getManifest?.().version || "0.3.4"}`;
+
+  function sendRuntimeMessage(payload) {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(payload, (res) => {
+        if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+        else resolve(res);
+      });
+    });
+  }
 
   function showRedactionBadge(n) {
-    $("badgeArea").innerHTML = n > 0 ? `<div class="badge">🛡️ ${n} secret(s) masked locally</div>` : "";
+    const area = $("badgeArea");
+    area.textContent = "";
+    if (n > 0) {
+      const badge = document.createElement("div");
+      badge.className = "badge";
+      badge.textContent = `🛡️ ${n} secret(s) masked locally`;
+      area.appendChild(badge);
+    }
   }
 
   function showNudgeOption(show, isRefusal = false) {
-    if (!show) {
-      $("nudgeArea").innerHTML = "";
-      return;
-    }
-    const label = isRefusal
+    const area = $("nudgeArea");
+    area.textContent = "";
+    if (!show) return;
+
+    const wrap = document.createElement("div");
+    wrap.style.marginTop = "6px";
+
+    const btn = document.createElement("button");
+    btn.className = isRefusal ? "warn" : "muted";
+    btn.style.cssText = "width:100%;font-size:11px;padding:6px;";
+    btn.textContent = isRefusal
       ? "⚠️ Model refused tools? Click to Clarify Bridge & Retry"
       : "Paused mid-task? Click to Continue Next Tool Step";
-    const cls = isRefusal ? "warn" : "muted";
-
-    $("nudgeArea").innerHTML = `
-      <div style="margin-top:6px;">
-        <button id="nudgeBtn" class="${cls}" style="width:100%;font-size:11px;padding:6px;">${label}</button>
-      </div>
-    `;
-    $("nudgeBtn").onclick = async () => {
+    btn.onclick = async () => {
       showNudgeOption(false);
       setStatus("Clarifying bridge mode & requesting JSON call...");
+      const firstTool = connectedTools[0]?.name || "fs.list_files";
       const msg = isRefusal
-        ? `[NOVAMCP_BRIDGE_INFO | NONCE=${activeNonce}] You do NOT need native file permissions. My local browser extension executes your JSON call on my machine and pastes the result here. Do NOT ask me to upload files. Reply ONLY with the first JSON call now:\n{"novamcp_nonce":"${activeNonce}","calls":[{"id":"1","tool":"fs.list_files","args":{}}]}`
+        ? `[NOVAMCP_BRIDGE_INFO | NONCE=${activeNonce}] You do NOT need native file permissions. My local browser extension executes your JSON call on my machine and pastes the result here. Do NOT ask me to upload files. Reply ONLY with the first JSON call now:\n{"novamcp_nonce":"${activeNonce}","calls":[{"id":"1","tool":"${firstTool}","args":{}}]}`
         : `[NOVAMCP_CONTINUE | NONCE=${activeNonce}] Do not narrate future steps. Output the next raw JSON tool call immediately using nonce "${activeNonce}".`;
       await sendResultAndWait(msg);
     };
+
+    wrap.appendChild(btn);
+    area.appendChild(wrap);
   }
 
   function askHumanDecision(title, detailJson, approveLabel = "Approve") {
     return new Promise((resolve) => {
-      $("gateArea").innerHTML = `
-        <div class="gate">
-          <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;">⚠️ ${title}</div>
-          <pre>${detailJson.replace(/</g, "&lt;")}</pre>
-          <div class="row" style="margin-bottom:0;">
-            <button id="approveBtn" class="ok" style="flex:1;">${approveLabel}</button>
-            <button id="denyBtn" class="danger" style="flex:1;">Deny / Stop</button>
-          </div>
-        </div>
-      `;
-      $("approveBtn").onclick = () => { $("gateArea").innerHTML = ""; resolve(true); };
-      $("denyBtn").onclick = () => { $("gateArea").innerHTML = ""; resolve(false); };
+      const area = $("gateArea");
+      area.textContent = "";
+      const gate = document.createElement("div");
+      gate.className = "gate";
+
+      const heading = document.createElement("div");
+      heading.style.cssText = "font-weight:700;color:#fbbf24;margin-bottom:4px;";
+      heading.textContent = `⚠️ ${title}`;
+
+      const pre = document.createElement("pre");
+      pre.textContent = detailJson;
+
+      const row = document.createElement("div");
+      row.className = "row";
+      row.style.marginBottom = "0";
+
+      const approveBtn = document.createElement("button");
+      approveBtn.className = "ok";
+      approveBtn.style.flex = "1";
+      approveBtn.textContent = approveLabel;
+      approveBtn.onclick = () => { area.textContent = ""; resolve(true); };
+
+      const denyBtn = document.createElement("button");
+      denyBtn.className = "danger";
+      denyBtn.style.flex = "1";
+      denyBtn.textContent = "Deny / Stop";
+      denyBtn.onclick = () => { area.textContent = ""; resolve(false); };
+
+      row.append(approveBtn, denyBtn);
+      gate.append(heading, pre, row);
+      area.appendChild(gate);
     });
   }
 
@@ -578,21 +617,27 @@ ${userText}`;
     setStatus("Connected! Ready to run MCP tools.");
   }
 
+  function applyDisconnectedState(msg) {
+    connectedTools = [];
+    $("dot").classList.remove("on");
+    $("toolCount").textContent = "0 tools";
+    setStatus(msg);
+  }
+
   chrome.storage.local.get(["novamcp_token", PICKER_KEY], (res) => {
     if (res.novamcp_token) $("tokenInput").value = res.novamcp_token;
     if (res[PICKER_KEY]) savedEditorSelector = res[PICKER_KEY];
   });
-  chrome.runtime.sendMessage({ type: "AUTO_CONNECT" }, (res) => {
+  sendRuntimeMessage({ type: "AUTO_CONNECT" }).then((res) => {
     if (res?.ok) applyConnectedState(res.tools);
   });
 
-  $("connectBtn").onclick = () => {
+  $("connectBtn").onclick = async () => {
     const token = $("tokenInput").value.trim();
     setStatus("Connecting...");
-    chrome.runtime.sendMessage({ type: "CONNECT", token }, (res) => {
-      if (res?.ok) applyConnectedState(res.tools);
-      else setStatus(`Error: ${res?.error || "Bridge unreachable"}`);
-    });
+    const res = await sendRuntimeMessage({ type: "CONNECT", token });
+    if (res?.ok) applyConnectedState(res.tools);
+    else applyDisconnectedState(`Error: ${res?.error || "Bridge unreachable"}`);
   };
 
   $("pickBtn").onclick = () => {
@@ -608,7 +653,7 @@ ${userText}`;
       $("promptBox").value = "";
       showRedactionBadge(0);
       showNudgeOption(false);
-      $("gateArea").innerHTML = "";
+      $("gateArea").textContent = "";
 
       minAssistantIndex = getAssistantNodes().length;
       const wrapped = buildToolPrompt(q);
@@ -635,7 +680,7 @@ ${userText}`;
     waitingForReply = false;
     isProcessing = false;
     showNudgeOption(false);
-    $("gateArea").innerHTML = "";
+    $("gateArea").textContent = "";
     setStatus("Stopped waiting.");
   };
 
@@ -729,8 +774,7 @@ ${userText}`;
           "Approve & Execute"
         );
         if (!approved) {
-          waitingForReply = false;
-          setStatus("Action denied by user.");
+          setStatus("Action denied by user — notifying model...");
           await sendResultAndWait(
             `[novaMCP_RESULT | NONCE=${activeNonce}] User DENIED this destructive tool call. Explain next options without retrying.`
           );
@@ -740,9 +784,7 @@ ${userText}`;
       }
 
       setStatus(`⚡ Running ${calls.length} tool(s) locally...`);
-      const resp = await new Promise((resolve) =>
-        chrome.runtime.sendMessage({ type: "CALL_BATCH", calls }, resolve)
-      );
+      const resp = await sendRuntimeMessage({ type: "CALL_BATCH", calls });
       if (!resp?.ok) throw new Error(resp?.error || "Bridge execution failed");
 
       const totalRedacted = resp.results.reduce((s, r) => s + (r.redacted_secrets || 0), 0);
