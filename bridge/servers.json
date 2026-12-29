@@ -1,0 +1,39 @@
+{
+  "mcpServers": {
+    "sqlite": {
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mcp-server-sqlite", "--db-path", "${WORKSPACE}/app.db"],
+      "category": "Database",
+      "enabled": false
+    },
+    "git": {
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mcp-server-git", "--repository", "${WORKSPACE}"],
+      "category": "Coding",
+      "enabled": false
+    },
+    "playwright": {
+      "transport": "streamable_http",
+      "url": "http://127.0.0.1:8931/mcp",
+      "category": "Browser",
+      "enabled": false
+    },
+    "postgres": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://localhost/mydb"],
+      "category": "Database",
+      "enabled": false
+    },
+    "obsidian": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-obsidian", "${WORKSPACE}"],
+      "category": "Notes",
+      "enabled": false
+    }
+  }
+}
+

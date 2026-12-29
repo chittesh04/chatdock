@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>novaMCP Side Panel</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Top Header -->
+    <header class="card header-card">
+      <div class="row space-between">
+        <div class="row gap-sm">
+          <span id="connDot" class="dot"></span>
+          <span class="brand">novaMCP</span>
+          <span id="verBadge" class="pill pill-info">v0.4.0</span>
+          <span id="modePill" class="pill pill-muted">native</span>
+        </div>
+        <div class="row gap-xs">
+          <button id="toggleConnBtn" class="btn btn-muted btn-xs" title="Connection settings">Setup</button>
+          <button id="reconnectBtn" class="btn btn-primary btn-xs">Reconnect</button>
+        </div>
+      </div>
+      <div id="connErrorBanner" class="banner banner-warn hidden"></div>
+    </header>
+
+    <!-- Connection & Native Host Setup Drawer -->
+    <section id="connDrawer" class="card hidden">
+      <div class="section-title">Bridge Connection</div>
+      <div class="segmented" role="group">
+        <button id="modeNativeBtn" class="seg-btn active">Native Messaging</button>
+        <button id="modeWsBtn" class="seg-btn">WebSocket Fallback</button>
+      </div>
+
+      <div id="nativeSetupPane" class="pane">
+        <p class="hint">
+          Chrome launches <code>bridge/server.py</code> directly over stdin/stdout with zero open ports and no tokens.
+        </p>
+        <div class="field-label">Extension ID</div>
+        <div class="row gap-xs">
+          <code id="extIdCode" class="code-box flex-1"></code>
+          <button id="copyCmdBtn" class="btn btn-muted btn-xs">Copy Install Cmd</button>
+        </div>
+        <pre id="installCmdPreview" class="cmd-preview"></pre>
+        <div class="row gap-xs mt-xs">
+          <button id="connectNativeBtn" class="btn btn-primary flex-1">Connect via Native Messaging</button>
+          <button id="disconnectBtn" class="btn btn-muted">Disconnect</button>
+        </div>
+      </div>
+
+      <div id="wsSetupPane" class="pane hidden">
+        <p class="hint">Optional fallback for remote, Docker, or non-Chrome setups.</p>
+        <div class="field-label">WebSocket URL</div>
+        <input id="wsUrlInput" type="text" placeholder="ws://127.0.0.1:8765/ws" />
+        <div class="field-label mt-xs">Bridge Auth Token</div>
+        <input id="wsTokenInput" type="password" placeholder="Paste AUTH TOKEN from server.py" />
+        <div class="row gap-xs mt-sm">
+          <button id="connectWsBtn" class="btn btn-primary flex-1">Connect WebSocket</button>
+          <button id="disconnectWsBtn" class="btn btn-muted">Disconnect</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual Diff Approval Gate -->
+    <section id="approvalSection" class="card gate-card hidden"></section>
+
+    <!-- Workspace Switcher -->
+    <section class="card">
+      <div class="row space-between">
+        <div class="section-title">Workspace</div>
+        <span id="ignoreBadge" class="pill pill-muted">.mcpignore: --</span>
+      </div>
+      <div class="row gap-xs">
+        <input id="workspaceInput" type="text" placeholder="Workspace directory path..." class="flex-1" />
+        <button id="switchWorkspaceBtn" class="btn btn-muted btn-xs">Switch</button>
+      </div>
+      <div id="recentWorkspaces" class="chip-row"></div>
+    </section>
+
+    <!-- Prompt & Chat Tab Controls -->
+    <section class="card">
+      <div class="row space-between">
+        <div class="section-title">Chat Bridge</div>
+        <span id="tabBadge" class="pill pill-muted">No chat tab</span>
+      </div>
+      <textarea id="promptInput" rows="2" placeholder="Describe task... (or type /mcp <task> directly in ChatGPT/Gemini)"></textarea>
+      <div class="row gap-xs mt-xs">
+        <button id="sendPromptBtn" class="btn btn-primary flex-1">Send via novaMCP</button>
+        <button id="pickBtn" class="btn btn-muted btn-xs" title="Pick chat input box">Pick</button>
+        <button id="checkBtn" class="btn btn-muted btn-xs" title="Scan latest assistant reply">Check</button>
+        <button id="stopBtn" class="btn btn-muted btn-xs" title="Stop waiting">Stop</button>
+      </div>
+      <label class="checkbox-row mt-xs">
+        <input id="slashToggle" type="checkbox" checked />
+        <span>Enable <code>/mcp &lt;task&gt;</code> shortcut inside chat box</span>
+      </label>
+      <div id="loopStatus" class="status-line">Ready.</div>
+      <div id="nudgeContainer"></div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="tools">Tools &amp; Presets</button>
+      <button class="tab-btn" data-tab="permissions">Permissions</button>
+      <button class="tab-btn" data-tab="activity">Activity &amp; Audit</button>
+    </nav>
+
+    <!-- Tab 1: Tools & Presets -->
+    <section id="tab-tools" class="card tab-pane">
+      <div class="row space-between">
+        <div class="section-title">Prompt Preset</div>
+        <span id="contextFootprint" class="pill pill-info">0 / 0 tools</span>
+      </div>
+      <div id="presetBar" class="chip-row mb-sm">
+        <button class="preset-btn active" data-preset="All">All</button>
+        <button class="preset-btn" data-preset="Coding">Coding</button>
+        <button class="preset-btn" data-preset="Database">Database</button>
+        <button class="preset-btn" data-preset="Browser">Browser</button>
+        <button class="preset-btn" data-preset="Custom">Custom</button>
+      </div>
+
+      <div class="row space-between mt-sm">
+        <div class="section-title">MCP Servers</div>
+        <button id="reloadServersBtn" class="btn btn-muted btn-xs">Reload servers.json</button>
+      </div>
+      <div id="serversList" class="stack-xs mb-sm"></div>
+
+      <div class="section-title mt-sm">Active Tool Toggles</div>
+      <div id="toolsList" class="stack-xs"></div>
+    </section>
+
+    <!-- Tab 2: Granular Permissions -->
+    <section id="tab-permissions" class="card tab-pane hidden">
+      <div class="row space-between">
+        <div class="section-title">Global Policy</div>
+        <button id="resetGrantsBtn" class="btn btn-muted btn-xs">Reset Chat Grants</button>
+      </div>
+      <div class="segmented mb-sm" id="globalPolicyBar">
+        <button class="seg-btn active" data-mode="ask_writes">Ask Writes</button>
+        <button class="seg-btn" data-mode="read_only">Read-Only</button>
+        <button class="seg-btn" data-mode="allow_chat">Allow Chat</button>
+      </div>
+      <p class="hint">
+        Secret-copy alerts always override <em>Allow Chat</em> and require explicit human approval.
+      </p>
+      <div class="section-title mt-sm">Per-Tool Overrides</div>
+      <div id="toolRulesList" class="stack-xs"></div>
+    </section>
+
+    <!-- Tab 3: Activity & Audit -->
+    <section id="tab-activity" class="card tab-pane hidden">
+      <div class="row space-between">
+        <div class="section-title">Execution &amp; Security Log</div>
+        <div class="row gap-xs">
+          <button id="loadAuditBtn" class="btn btn-muted btn-xs">Load audit.jsonl</button>
+        </div>
+      </div>
+      <div id="activityList" class="stack-xs"></div>
+    </section>
+  </div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>
+

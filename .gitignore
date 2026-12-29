@@ -2,5 +2,10 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
 .DS_Store
 bridge/demo_workspace/
+bridge/audit.jsonl
+bridge/novamcp_host.bat
+bridge/novamcp_host.sh
+bridge/com.novamcp.bridge.json
