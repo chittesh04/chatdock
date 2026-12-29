@@ -1,0 +1,15 @@
+{
+  "include_demo_fs": true,
+  "mcpServers": {
+    "sqlite_demo": {
+      "command": "npx",
+      "args": ["-y", "mcp-sqlite", "./demo_workspace/sales.db"],
+      "disabled": true
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"],
+      "disabled": true
+    }
+  }
+}
